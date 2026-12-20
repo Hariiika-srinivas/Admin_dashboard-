@@ -1,22 +1,28 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
 import {
   AlertTriangle,
   Building2,
   CalendarClock,
   CheckCircle2,
   Clock,
+  Copy,
   Database,
   Download,
+  ExternalLink,
   GraduationCap,
   LayoutDashboard,
+  Link2,
   Loader2,
   RefreshCw,
   Users,
   X,
 } from 'lucide-react';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { AdminAcademicsSection } from '../components/admin/AdminAcademicsSection';
 import { AdminUsersSection } from '../components/admin/AdminUsersSection';
 import { useAuth } from '../context/AuthContext';
+import { db } from '../lib/firebase';
 import {
   initializeCampusCatalog,
   listAllAttendanceRecords,
@@ -81,6 +87,10 @@ export function AdminDashboard() {
 
   const [initializingCatalog, setInitializingCatalog] = useState(false);
   const [exportingCsv, setExportingCsv] = useState(false);
+  const [showLinkModal, setShowLinkModal] = useState(false);
+  const [copiedConfig, setCopiedConfig] = useState(false);
+
+  const sharedConfigJson = useMemo(() => JSON.stringify(firebaseConfig, null, 2), []);
 
   const loadAll = useCallback(async (showSpinner = false) => {
     if (showSpinner) setLoading(true);
@@ -120,9 +130,87 @@ export function AdminDashboard() {
     }
   }, []);
 
+  // Real-time two-way Firestore sync so changes from Student/Faculty portals appear live
   useEffect(() => {
-    void loadAll(true);
-  }, [loadAll]);
+    let mounted = true;
+    const loadedSet = new Set<string>();
+    const markLoaded = (key: string) => {
+      loadedSet.add(key);
+      if (mounted && loadedSet.size >= 7) {
+        setLoading(false);
+      }
+    };
+
+    const handleSnapErr = (label: string) => (err: Error) => {
+      if (!mounted) return;
+      setError(formatErr(err, `Failed to sync ${label} in real time.`));
+      setLoading(false);
+    };
+
+    const unsubs = [
+      onSnapshot(
+        query(collection(db, 'departments'), limit(100)),
+        (snap) => {
+          setDepartments(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Department, 'id'>) })));
+          markLoaded('departments');
+        },
+        handleSnapErr('departments'),
+      ),
+      onSnapshot(
+        query(collection(db, 'classes'), limit(100)),
+        (snap) => {
+          setClasses(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ClassSection, 'id'>) })));
+          markLoaded('classes');
+        },
+        handleSnapErr('classes'),
+      ),
+      onSnapshot(
+        query(collection(db, 'classrooms'), limit(100)),
+        (snap) => {
+          setClassrooms(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Classroom, 'id'>) })));
+          markLoaded('classrooms');
+        },
+        handleSnapErr('classrooms'),
+      ),
+      onSnapshot(
+        query(collection(db, 'faculty'), limit(100)),
+        (snap) => {
+          setFaculty(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FacultyMember, 'id'>) })));
+          markLoaded('faculty');
+        },
+        handleSnapErr('faculty'),
+      ),
+      onSnapshot(
+        query(collection(db, 'students'), limit(500)),
+        (snap) => {
+          setStudents(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentRecord, 'id'>) })));
+          markLoaded('students');
+        },
+        handleSnapErr('students'),
+      ),
+      onSnapshot(
+        query(collection(db, 'subjects'), limit(200)),
+        (snap) => {
+          setSubjects(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SubjectRecord, 'id'>) })));
+          markLoaded('subjects');
+        },
+        handleSnapErr('subjects'),
+      ),
+      onSnapshot(
+        query(collection(db, 'timetable'), limit(300)),
+        (snap) => {
+          setTimetable(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TimetableSlot, 'id'>) })));
+          markLoaded('timetable');
+        },
+        handleSnapErr('timetable'),
+      ),
+    ];
+
+    return () => {
+      mounted = false;
+      unsubs.forEach((u) => u());
+    };
+  }, []);
 
   const showMessage = useCallback((msg: string) => {
     setError(null);
@@ -157,7 +245,6 @@ export function AdminDashboard() {
       showMessage(
         `Starter campus catalog ready: ${res.createdCount} created, ${res.existingCount} already existed.`,
       );
-      await loadAll(false);
     } catch (err) {
       showError(formatErr(err, 'Failed to initialize campus catalog.'));
     } finally {
@@ -244,6 +331,16 @@ export function AdminDashboard() {
     }
   };
 
+  const handleCopyConfig = () => {
+    navigator.clipboard
+      ?.writeText(sharedConfigJson)
+      .then(() => {
+        setCopiedConfig(true);
+        window.setTimeout(() => setCopiedConfig(false), 2000);
+      })
+      .catch(() => {});
+  };
+
   const navItems: { id: AdminTab; label: string; icon: typeof LayoutDashboard; count?: number }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'students', label: 'Students', icon: GraduationCap, count: students.length },
@@ -282,11 +379,19 @@ export function AdminDashboard() {
             VeriCampus Admin Console
           </h1>
           <p className="text-xs sm:text-sm text-slate-400">
-            Manage students, faculty, access restrictions, subjects, faculty timetables, and classroom geofences across all portals.
+            Manage students, faculty, access restrictions, subjects, faculty timetables, and classroom geofences synced live with Firebase.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowLinkModal(true)}
+            className="min-h-[42px] px-4 py-2 rounded-xl border border-blue-500/40 bg-blue-500/10 hover:bg-blue-500/20 text-blue-200 text-xs font-medium inline-flex items-center gap-2 transition-colors"
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            Link Portals
+          </button>
           <button
             type="button"
             disabled={refreshing}
@@ -314,6 +419,85 @@ export function AdminDashboard() {
           </button>
         </div>
       </div>
+
+      {/* Link Portals Modal */}
+      {showLinkModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="link-portals-title"
+        >
+          <div className="w-full max-w-2xl rounded-2xl bg-[#111C33] border border-slate-700 p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-4">
+              <div className="space-y-1">
+                <h2 id="link-portals-title" className="text-lg font-bold text-white flex items-center gap-2">
+                  <Link2 className="w-4 h-4 text-blue-400" />
+                  Link Student &amp; Faculty GitHub Deployments
+                </h2>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Separate websites only sync when all three GitHub repositories connect to this exact same Firebase project and database ID.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLinkModal(false)}
+                aria-label="Close portal link guide"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5 text-xs text-slate-300">
+              <div className="rounded-xl bg-[#0B1325] border border-slate-800 p-3.5 space-y-1">
+                <p className="font-semibold text-white">1. Replace firebase-applet-config.json in both repos</p>
+                <p className="text-slate-400">
+                  Copy the config below into the root <code className="text-blue-300">firebase-applet-config.json</code> file of your Student and Faculty GitHub repositories so all three apps share database <code className="text-blue-300">{firebaseConfig.firestoreDatabaseId}</code>.
+                </p>
+              </div>
+              <div className="rounded-xl bg-[#0B1325] border border-slate-800 p-3.5 space-y-1">
+                <p className="font-semibold text-white">2. Match PUBLIC_FIREBASE_FALLBACK in api/index.ts</p>
+                <p className="text-slate-400">
+                  Make sure <code className="text-blue-300">api/index.ts</code> in both Student and Faculty repos points to <code className="text-blue-300">{firebaseConfig.projectId}</code> and <code className="text-blue-300">{firebaseConfig.firestoreDatabaseId}</code>.
+                </p>
+              </div>
+              <div className="rounded-xl bg-[#0B1325] border border-slate-800 p-3.5 space-y-1.5">
+                <p className="font-semibold text-white">3. Authorize all 3 website domains &amp; redeploy</p>
+                <p className="text-slate-400">
+                  Add your Admin, Student, and Faculty domain hostnames in Firebase Authentication Authorized Domains, then redeploy Student and Faculty sites. Restrictions enforced here are now also active directly in Firestore security rules.
+                </p>
+                <a
+                  href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 text-blue-400 hover:text-blue-300 font-medium pt-0.5"
+                >
+                  Open Firebase Authorized Domains
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-300">Shared firebase-applet-config.json</span>
+                <button
+                  type="button"
+                  onClick={handleCopyConfig}
+                  className="min-h-[34px] px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  {copiedConfig ? 'Copied!' : 'Copy JSON'}
+                </button>
+              </div>
+              <pre className="p-3.5 rounded-xl bg-[#070D1A] border border-slate-800 text-[11px] font-mono text-slate-200 overflow-x-auto leading-relaxed">
+                {sharedConfigJson}
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Feedback banners */}
       {error && (
